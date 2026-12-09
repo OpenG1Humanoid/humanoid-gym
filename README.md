@@ -3,12 +3,14 @@
 Gymnasium + MuJoCo environments for the **Open G1**: a 3D-printed humanoid with the shape and
 kinematics of the Unitree G1, built on printed leg actuators and hobby-servo arms.
 Hardware lives in [open3dhumanoid/humanoid](https://github.com/open3dhumanoid/humanoid).
+It also has the **G1 micro**, the 45 cm micro-servo version ([OpenG1Humanoid/G1_micro](https://github.com/OpenG1Humanoid/G1_micro)).
 
-There are two models:
+There are three models:
 - `open_g1.xml`: the full robot, with floating base, legs, waist, torso, head and arms.
 - `open_g1_upper.xml`: the **upper body only**. The torso is fixed to the world and carries the head and both 7-DoF arms.
+- `g1_micro.xml`: the **G1 micro**, the G1 shrunk to 0.35 with 21 micro servos. See [G1 micro](#g1-micro).
 
-The full model uses the G1 joint positions, axes and ranges, with every part swapped for the printed robot:
+The full Open G1 model uses the G1 joint positions, axes and ranges, with every part swapped for the printed robot:
 
 | Part | Change from the G1 model |
 |---|---|
@@ -66,7 +68,7 @@ python tools/make_mjcf.py /path/to/unitree_mujoco/unitree_robots/g1/g1_29dof.xml
 import gymnasium as gym
 import openG1                      # registers the environments
 
-env = gym.make("OpenG1-Stand-v0", render_mode="human")
+env = gym.make("OpenG1-Stand-v0", render_mode="human")   # or "G1Micro-Stand-v0" for the G1 micro
 obs, info = env.reset(seed=0)
 for _ in range(1000):
     obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
@@ -79,6 +81,7 @@ To check a model loads and see it in the MuJoCo viewer:
 ```bash
 python examples/check_model.py          # full robot
 python examples/check_model.py upper    # upper body only
+python examples/check_model.py micro    # G1 micro
 ```
 
 To run the upper body with random actions:
@@ -93,9 +96,10 @@ python examples/upper_body_reach.py
 |---|---|---|---|
 | `OpenG1-Stand-v0` | Stay upright | 27 values in [-1, 1], scaled to each actuator's `ctrlrange` (torque for legs and waist, target angle for arm servos) | `qpos[2:]` + `qvel` |
 | `OpenG1UpperBody-Reach-v0` | Upper body only: touch a random target with each hand (green = left, red = right) | 14 servo targets in [-1, 1] | `qpos`, `qvel`, hand positions, target positions, target − hand |
+| `G1Micro-Stand-v0` | G1 micro: stay upright | 21 servo targets in [-1, 1], scaled to each actuator's `ctrlrange` (joint angles; crank angles for the 4 ankle servos) | `qpos[2:]` + `qvel` |
 
 **Stand:** the reward is a healthy bonus, plus how upright the torso is, minus a control cost. An
-episode ends when the pelvis height leaves 0.45–1.2 m.
+episode ends when the pelvis height leaves 0.45–1.2 m (0.16–0.42 m for the G1 micro, which stands at 0.277 m).
 
 **Reach:**
 - **Reward:** minus the sum of both hand-to-target distances, minus small control and action-rate costs.
@@ -137,6 +141,80 @@ policy can hold a crouch: the knee torque in a deep squat is what usually runs o
 MuJoCo motors have no speed limit. The motor is 150 KV at 24 V, about 25 rad/s at the joint with
 no load, so add a speed penalty or limit if your policy needs one.
 
+## G1 micro
+
+`g1_micro.xml` is the G1 micro from [OpenG1Humanoid/G1_micro](https://github.com/OpenG1Humanoid/G1_micro):
+the Unitree G1 parts scaled to 0.35 (about 45 cm) and edited for 23 × 12 mm micro servos, with the dome head.
+
+![G1 micro in MuJoCo](docs/g1_micro_sim.png)
+
+| Part | In the model |
+|---|---|
+| Bodies | Each body is that part's printed pieces (body + lids) from `G1_micro/STL/assembly`, as `g1m_*.STL`. The forearm and hand are one body (`*_elbow_link`): there are no wrist joints. The head is a fixed `head_link`. |
+| Kinematics | The G1 rev 1.0 URDF scaled by 0.35, with the micro's stretches: pelvis 5 mm wider each side, shoulder block 27 mm longer, upper arm 13 mm longer. Joint names, zero pose and signs are the G1's, so G1 / G1_tele poses map one-to-one. The elbow's 0 is the G1's 0, a 90° bend. |
+| Servos | 21 position actuators. MG92B (0.343 N·m) on the hips, knees, ankle cranks, waist and shoulder pitch; MG90S (0.216 N·m) on shoulder roll, shoulder yaw and elbow. `kp` reaches full torque at about 6° of error, as for the Open G1 arms. |
+| Ankles | The real linkage, not a linear map. Two crank servos in each calf (`*_ankle_A`: upper, 86 mm rod; `*_ankle_B`: lower, 41 mm rod) turn their horns; each rod is a spatial tendon held at its length, pushing a stud 8 mm behind the ankle on the heel. The ankle pitch and roll joints are passive. The ankle actuators command **crank angles**. Near zero, crank ≈ J·[pitch, roll] with J = [[−0.89, −1.44], [0.89, −1.00]] on the left (pitch column flipped on the right), but that linear map is off by up to 12° at the ends of the ankle range, so the model uses the exact linkage. |
+| Masses | Printed pieces with G1_micro's rule (PLA, 0.8 mm skin, 15 % infill), plus each servo as a box in its pocket, plus the torso electronics (PCA9685, Pro Mini, MPU-6050, 2S 300 mAh LiPo, UBEC) where `report/torso_bay.json` puts them. Total 0.78 kg. |
+| IMU | `imu_in_torso` site at the MPU-6050 on the inside of the front cover, with a gyro and an accelerometer. |
+| Contacts | Every body collides with its convex hull; the feet use the G1 contact spheres (scaled). |
+| Sites | `left_hand` / `right_hand` at the palms, for reaching tasks. |
+
+### Joint ranges
+Each joint's range is the micro's part range (`G1_micro/generator/g1build.py`), clipped to what the servo
+can reach. G1_micro fits every horn with the joint at 0, so a 180° servo reaches ±90° around 0:
+
+| Joint | Parts allow (left) | In the model (left) |
+|---|---|---|
+| Hip pitch | −130 … 90 | −90 … 90 |
+| Hip roll | −25 … 90 | −25 … 90 |
+| Hip yaw | −90 … 90 | −90 … 90 |
+| Knee | −5 … 140 | **−5 … 90** |
+| Ankle pitch / roll (passive) | −45 … 30 / ±15 | −45 … 30 / ±15 |
+| Waist yaw | −90 … 90 | −90 … 90 |
+| Shoulder pitch | −175 … 120 | **−90 … 90** |
+| Shoulder roll | −20 … 120 | −20 … 90 |
+| Shoulder yaw | −120 … 120 | −90 … 90 |
+| Elbow | −45 … 120 (printed forearms touch below −45, see `REPRINT.md`) | −45 … 90 |
+
+The knee, hip pitch and shoulder pitch lose the most. If you fit a horn at another angle, set it in
+`HORN_ZERO` at the top of `tools/micro/build_sim_micro.py` (for example the knee at 45 reaches −5 … 135)
+and rewrite the model with `--xml`. The right side is the mirror (hip and shoulder roll ranges flip).
+
+The servo values (`SERVO` in the builder: torque, travel, mass, armature, damping, friction) are
+datasheet figures and estimates. Measure your servos and edit them.
+
+At the zero pose the knees hold about 8 % of an MG92B's stall torque. G1_micro's README warns that
+bent-knee walking will overheat the knee servos (a 20° single-leg bend is near stall), so reward
+straight-knee gaits.
+
+### Rebuilding the G1 micro model
+The builder reads the G1_micro repo. Its kinematics come from `G1_micro/generator/g1.py`, which
+reads the Unitree G1 URDF:
+
+```bash
+git clone https://github.com/OpenG1Humanoid/G1_micro
+# the G1 description (only robots/g1_description is needed)
+git clone --depth 1 --filter=blob:none --sparse https://github.com/unitreerobotics/unitree_ros
+git -C unitree_ros sparse-checkout set robots/g1_description
+# the ankle layout comes from G1_micro/generator/g1build.py, which needs its C++ helpers
+(cd G1_micro/generator && g++ -O2 -o voxelize voxelize.cpp && g++ -O2 -o dist dist.cpp)
+
+python tools/micro/build_sim_micro.py G1_micro --g1 unitree_ros/robots/g1_description
+python tools/check_model.py src/openG1/assets/g1_micro.xml
+```
+
+It writes the `g1m_*.STL` meshes, `tools/micro_mass.json` and `g1_micro.xml`. If `g1build.py` can't
+be imported, the builder reuses the ankle layout already in `tools/micro_mass.json`. After editing
+`SERVO`, `RANGE` or `HORN_ZERO`, rewrite only the XML:
+
+```bash
+python tools/micro/build_sim_micro.py --xml
+```
+
+The builder also finds the contact pairs to skip: pairs whose hulls overlap at the zero pose, and
+neighbouring pairs whose hulls touch while a joint between them moves. G1_micro's generator already
+checked that the real parts clear through those ranges.
+
 ## Layout
 
 ```
@@ -144,10 +222,12 @@ src/openG1/
   __init__.py               # registers OpenG1-Stand-v0, exposes MODEL_XML
   envs/open_g1_env.py       # full robot: OpenG1-Stand-v0
   envs/upper_body_env.py    # upper body: OpenG1UpperBody-Reach-v0
+  envs/g1_micro_env.py      # G1 micro: G1Micro-Stand-v0
   meshes.py                 # check / re-fetch the Unitree ankle-cross meshes (python -m openG1.meshes)
   assets/open_g1.xml        # full robot MJCF
   assets/open_g1_upper.xml  # upper-body MJCF
-  assets/mesh/              # all STL meshes (og1_* = printed legs/pelvis/waist/torso, in metres)
+  assets/g1_micro.xml       # G1 micro MJCF (written by tools/micro/build_sim_micro.py)
+  assets/mesh/              # all STL meshes (og1_* = printed legs/pelvis/waist/torso, g1m_* = G1 micro, in metres)
 tools/
   make_mjcf.py              # regenerates open_g1.xml and open_g1_upper.xml
   legs/build_sim_legs.py    # hardware STL/ -> og1_*.STL sim meshes + legs_mass.json
@@ -156,9 +236,11 @@ tools/
   mass_properties.json      # printed-link masses / COMs / inertias
   head_mass.json            # dome head mass / COM / inertia
   head/export_head.py       # head.scad -> open_g1_dome_head.STL + head_mass.json
+  micro/build_sim_micro.py  # G1_micro repo -> g1m_*.STL + micro_mass.json + g1_micro.xml
+  micro_mass.json           # G1 micro kinematics, masses, servo layout, ankle linkage
 examples/
   check_model.py            # load + summary + viewer
-  random_policy.py          # random actions, full robot
+  random_policy.py          # random actions, full robot (add `micro` for the G1 micro)
   upper_body_reach.py       # random actions, upper-body reach
 ```
 
@@ -239,5 +321,6 @@ Or run from a normal terminal, or install VS Code from the `.deb` instead of the
 ## Credits
 Kinematics, the arm/torso/head reference shapes and the foot meshes come from the Unitree G1 description
 ([unitree_ros](https://github.com/unitreerobotics/unitree_ros), BSD-3).
+The G1 micro parts are from [OpenG1Humanoid/G1_micro](https://github.com/OpenG1Humanoid/G1_micro).
 The 6512 actuator is the Berkeley Humanoid Lite design
 ([HybridRobotics/Berkeley-Humanoid-Lite](https://github.com/HybridRobotics/Berkeley-Humanoid-Lite)).

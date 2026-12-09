@@ -40,9 +40,10 @@ class OpenG1StandEnv(MujocoEnv, utils.EzPickle):
         self._reset_noise_scale = reset_noise_scale
 
         if xml_file == DEFAULT_XML:
-            check_meshes()              # clear message if a mesh is missing
+            check_meshes(DEFAULT_XML)   # clear message if a mesh is missing
+        camera = kwargs.pop("default_camera_config", DEFAULT_CAMERA)
         MujocoEnv.__init__(self, xml_file, frame_skip, observation_space=None,
-                           default_camera_config=DEFAULT_CAMERA, **kwargs)
+                           default_camera_config=camera, **kwargs)
         self.metadata["render_fps"] = int(np.round(1.0 / self.dt))
 
         obs_size = self._get_obs().shape[0]
